@@ -123,6 +123,10 @@ class IconPackRepository(private val context: Context) {
                             ?.let { app.copy(icon = it, iconSource = source) }
                             ?: app.copy(iconSource = source)
                     }
+                    // A pinned shortcut is filed under its creator's package
+                    // (e.g. a browser for an installed web app), so a pack
+                    // lookup would replace its own icon with the browser's.
+                    app.shortcutId != null -> app
                     globalPack != null ->
                         iconFor(globalPack, app.componentName)
                             ?.let { app.copy(icon = it) }
