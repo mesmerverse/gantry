@@ -1,0 +1,2 @@
+- Installing a web app (PWA) from the browser now shows the Add to home screen dialog.
+- Installed web apps keep their own icon when an icon pack is applied.
