@@ -92,10 +92,15 @@
              Its presence is what makes the system report pin-shortcut support
              (and browsers show their install option) while Gantry is the
              default launcher. Launched by the system; forged intents fail the
-             getPinItemRequest() validity check and finish immediately. -->
+             getPinItemRequest() validity check and finish immediately.
+             Empty taskAffinity: with the app's default affinity the system
+             drops this into Gantry's home task, which sits under the
+             requesting browser, so the dialog is focused but invisible
+             (same as Launcher3's AddItemActivity). -->
         <activity
             android:name=".PinShortcutActivity"
             android:exported="true"
+            android:taskAffinity=""
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/Theme.Gantry.Pin">
