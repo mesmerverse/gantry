@@ -1,0 +1,6 @@
+- The Home button now closes the app list, Settings and open menus.
+- The price ticker follows "Refresh every" instead of refetching each time you return home.
+- The app menu says which two apps the dock is showing when more are tagged.
+- System notifications show their name and icon.
+- "From pack…" works without a global icon pack.
+- Settings switches are labelled for TalkBack.
