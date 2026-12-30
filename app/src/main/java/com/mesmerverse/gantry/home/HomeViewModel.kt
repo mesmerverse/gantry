@@ -52,7 +52,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -431,7 +433,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { weatherRepository.clearPlace() }
     }
 
-    /** BTC spot price; refetches on subscription and every 15 min. */
+    private val _homePressed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** Fires when Home is pressed with Gantry already running. */
+    val homePressed: SharedFlow<Unit> = _homePressed
+
+    fun onHomePressed() {
+        _homePressed.tryEmit(Unit)
+    }
+
+    /** Ticker price; refetched once the cached one outlives "Refresh every". */
     val btc: StateFlow<BtcUi> = btcRepository.price
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BtcUi.Hidden)
 

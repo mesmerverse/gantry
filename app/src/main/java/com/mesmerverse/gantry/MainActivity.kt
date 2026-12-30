@@ -107,6 +107,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Home pressed (or gestured) while Gantry already runs: singleTask means
+     * the system re-delivers the HOME intent here instead of recreating us.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasCategory(Intent.CATEGORY_HOME)) viewModel.onHomePressed()
+    }
+
     override fun onStart() {
         super.onStart()
         requestNotificationRebind()

@@ -132,6 +132,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.flow.Flow
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -269,6 +276,8 @@ fun HomeScreen(
         allApps.firstOrNull { "${it.user.hashCode()}/${it.componentName.packageName}" == pkgKey }
     // Folder or notification list in the shared home panel; null = closed.
     var sheet by remember { mutableStateOf<HomeSheet?>(null) }
+    // Notifications with an unsent reply typed in the open panel.
+    val replyDrafts = remember { mutableSetOf<String>() }
     val notificationPanelTop by viewModel.notificationPanelTop.collectAsStateWithLifecycle()
 
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
@@ -357,6 +366,28 @@ fun HomeScreen(
     // Settings can open over the drawer; it must close first. This handler is
     // composed later, so it would otherwise win.
     BackHandler(enabled = drawerOpen && !showSettings) { drawerOpen = false }
+
+    // Home means home: close whatever is open on top of it. State held inside
+    // the drawer and settings goes away with them. The tour stays; it follows
+    // the drawer by itself.
+    LaunchedEffect(viewModel) {
+        viewModel.homePressed.collect {
+            showSettings = false
+            drawerOpen = false
+            // Coming back from another app is also a Home press: don't throw
+            // away a reply the user left half-written to go check something.
+            if (replyDrafts.isEmpty()) sheet = null
+            menuAppKey = null
+            renameApp = null
+            packIconFor = null
+            addTagFor = null
+            showAddTag = false
+            showHomeReorder = false
+            folderMenuFor = null
+            reorderFolderFor = null
+            renameFolderFor = null
+        }
+    }
 
     // Subtle scrim so text stays legible on busy wallpapers, matched to the
     // adaptive text color (dark text -> light scrim, light text -> dark scrim).
@@ -510,6 +541,7 @@ fun HomeScreen(
                                     onToggle = { viewModel.toggleReadAloud() },
                                     onSetScope = { viewModel.setReadAloudScope(it) },
                                     onOpenTtsSettings = onOpenTtsSettings,
+                                    homePressed = viewModel.homePressed,
                                 )
                             }
                         }
@@ -911,6 +943,9 @@ fun HomeScreen(
                     },
                     onDismiss = { viewModel.dismissKeys(it) },
                     onDismissApp = { viewModel.dismissApp(it) },
+                    onReplyDraft = { itemKey, unsent ->
+                        if (unsent) replyDrafts += itemKey else replyDrafts -= itemKey
+                    },
                     onAction = { itemKey, index, reply ->
                         viewModel.sendNotificationAction(itemKey, index, reply)
                     },
@@ -1055,6 +1090,9 @@ fun HomeScreen(
             onNewTag = { addTagFor = app },
             dockSideRight = dockSideRight,
             onSetDockSide = { right -> viewModel.setDockSide(app, right) },
+            dockFullWith = dockShown.map { it.label }.takeIf {
+                dockApps.size > dockShown.size && dockApps.any { it.key == app.key }
+            },
             onSetIcon = { style -> viewModel.setAppIcon(app, style) },
             onSetIconSource = { source -> viewModel.setAppIconSource(app, source) },
             onChoosePackIcon = { packIconFor = app },
@@ -1079,7 +1117,7 @@ fun HomeScreen(
 
     packIconFor?.let { app ->
         val currentPack by viewModel.iconPack.collectAsStateWithLifecycle()
-        val packs by produceState(initialValue = emptyList<IconPackInfo>()) {
+        val packs by produceState<List<IconPackInfo>?>(initialValue = null) {
             value = viewModel.installedIconPacks()
         }
         PackIconPickerSheet(
@@ -1350,8 +1388,10 @@ private fun ReadAloudGlyph(
     onToggle: () -> Unit,
     onSetScope: (ReadAloudScope) -> Unit,
     onOpenTtsSettings: () -> Unit,
+    homePressed: Flow<Unit>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(homePressed) { homePressed.collect { menuOpen = false } }
     val active = armed && ttsAvailable
     Box {
         Icon(
@@ -1745,9 +1785,15 @@ private fun WidgetItem(
     val widgets by viewModel.widgets.collectAsStateWithLifecycle()
     val allApps by viewModel.allApps.collectAsStateWithLifecycle()
     val prefs = widgets[id] ?: WidgetPrefs(enabled = true, tapAppKey = null)
+    // The row is the switch: one labelled control for TalkBack.
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = prefs.enabled,
+                role = Role.Switch,
+                onValueChange = { viewModel.setWidgetEnabled(id, it) },
+            )
             .padding(top = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1755,7 +1801,8 @@ private fun WidgetItem(
         Text(text = label, style = MaterialTheme.typography.bodyLarge)
         Switch(
             checked = prefs.enabled,
-            onCheckedChange = { viewModel.setWidgetEnabled(id, it) },
+            onCheckedChange = null,
+            modifier = Modifier.minimumInteractiveComponentSize(),
         )
     }
     if (prefs.enabled) {
@@ -2961,9 +3008,11 @@ private fun ToggleRow(
     onChange: (Boolean) -> Unit,
     subtitle: String? = null,
 ) {
+    // The row is the switch: one labelled control for TalkBack.
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         // Top-align so the switch tracks the title line, not the middle of a
@@ -2980,7 +3029,11 @@ private fun ToggleRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.minimumInteractiveComponentSize(),
+        )
     }
 }
 
@@ -3241,8 +3294,10 @@ private fun PermissionsSettings() {
     PermissionRow(
         title = "Network",
         active = hasNetwork,
-        why = "Used only for the weather (Open-Meteo) and BTC (Kraken) " +
-            "widgets. Revoke it and Gantry runs fully offline.",
+        why = "Used only for weather (Open-Meteo), the price ticker (Kraken, " +
+            "or the address you enter), and the Tailscale check (the host you " +
+            "enter, plus a lookup of example.com). Each is off until you set " +
+            "it up. Revoke it and Gantry runs fully offline.",
         onClick = { open(appDetailsIntent) },
     )
     SettingsDivider()
@@ -3884,35 +3939,32 @@ private fun NotificationStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             shown.forEach { (pkgKey, info) ->
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { onOpen(pkgKey) }
-                        .padding(5.dp),
-                ) {
-                    val app = appFor(pkgKey)
-                    if (app != null) {
-                        AppIcon(app = app, size = 30.dp)
-                    } else {
-                        Box(
-                            Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.15f)),
-                        )
-                    }
-                    if (info.count > 1) {
-                        Text(
-                            text = info.count.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 4.dp, y = (-4).dp)
-                                .clip(CircleShape)
-                                .background(NotificationMark)
-                                .padding(horizontal = 5.dp),
-                        )
+                key(pkgKey) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onOpen(pkgKey) }
+                            .padding(5.dp),
+                    ) {
+                        val app = appFor(pkgKey)
+                        if (app != null) {
+                            AppIcon(app = app, size = 30.dp)
+                        } else {
+                            SenderIcon(rememberSender(pkgKey.substringAfter('/')), size = 30.dp)
+                        }
+                        if (info.count > 1) {
+                            Text(
+                                text = info.count.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 4.dp, y = (-4).dp)
+                                    .clip(CircleShape)
+                                    .background(NotificationMark)
+                                    .padding(horizontal = 5.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -3951,6 +4003,7 @@ private fun NotificationList(
     onOpen: (itemKey: String, pkgKey: String) -> Unit,
     onDismiss: (List<String>) -> Unit,
     onDismissApp: (String) -> Unit,
+    onReplyDraft: (itemKey: String, unsent: Boolean) -> Unit,
     onAction: (itemKey: String, actionIndex: Int, replyText: String?) -> Unit,
 ) {
     val entries = notifications.entries
@@ -3964,11 +4017,12 @@ private fun NotificationList(
         key(pkgKey) {
             NotificationAppRow(
                 app = appFor(pkgKey),
-                fallbackName = pkgKey.substringAfter('/'),
+                packageName = pkgKey.substringAfter('/'),
                 info = info,
                 onOpen = { itemKey -> onOpen(itemKey, pkgKey) },
                 onDismiss = onDismiss,
                 onDismissApp = { onDismissApp(pkgKey) },
+                onReplyDraft = onReplyDraft,
                 onAction = onAction,
             )
         }
@@ -4134,21 +4188,79 @@ private fun <T : Any> BoxScope.HomePanel(
     }
 }
 
+/** Name and icon of a notification sender that isn't in the app list. */
+private class NotificationSender(val label: String, val icon: ImageBitmap?)
+
+/**
+ * Looks up a sender with no launcher entry (e.g. the Android system) by
+ * package. Null while loading, or when the package isn't visible to us.
+ */
+@Composable
+private fun rememberSender(packageName: String): NotificationSender? {
+    val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { 34.dp.roundToPx() }
+    val sender by produceState<NotificationSender?>(null, packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = context.packageManager
+                val info = pm.getApplicationInfo(packageName, 0)
+                NotificationSender(
+                    label = info.loadLabel(pm).toString(),
+                    icon = runCatching {
+                        info.loadIcon(pm).toBitmap(sizePx, sizePx).asImageBitmap()
+                    }.getOrNull(),
+                )
+            }.getOrNull()
+        }
+    }
+    return sender
+}
+
+/** The sender's own icon, or a bell when it has none we can load. */
+@Composable
+private fun SenderIcon(sender: NotificationSender?, size: Dp) {
+    val icon = sender?.icon
+    if (icon != null) {
+        Image(
+            bitmap = icon,
+            contentDescription = sender.label,
+            modifier = Modifier.size(size).clip(CircleShape),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.15f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Notifications,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(size * 0.6f),
+            )
+        }
+    }
+}
+
 @Composable
 private fun NotificationAppRow(
     app: AppEntry?,
-    fallbackName: String,
+    packageName: String,
     info: NotifInfo,
     onOpen: (String) -> Unit,
     onDismiss: (List<String>) -> Unit,
     onDismissApp: () -> Unit,
+    onReplyDraft: (itemKey: String, unsent: Boolean) -> Unit,
     onAction: (itemKey: String, actionIndex: Int, replyText: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Details show by default — collapsing was constant busywork; the chevron
     // now exists to tuck a noisy app away, not to reveal the content.
     var expanded by remember { mutableStateOf(true) }
-    val name = app?.label ?: fallbackName
+    val sender = if (app == null) rememberSender(packageName) else null
+    val name = app?.label ?: sender?.label ?: packageName
     val expandable = info.count > 1 ||
         info.items.any { it.actions.isNotEmpty() || it.copies > 1 }
     Column(modifier = modifier.padding(vertical = 6.dp, horizontal = 12.dp)) {
@@ -4168,7 +4280,7 @@ private fun NotificationAppRow(
                 if (app != null) {
                     AppIcon(app = app, size = 34.dp)
                 } else {
-                    Spacer(Modifier.size(34.dp))
+                    SenderIcon(sender, size = 34.dp)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
@@ -4226,6 +4338,7 @@ private fun NotificationAppRow(
                         notif = notif,
                         onOpen = { onOpen(notif.key) },
                         onDismiss = { onDismiss(notif.keys) },
+                        onReplyDraft = { unsent -> onReplyDraft(notif.key, unsent) },
                         onAction = { index, reply -> onAction(notif.key, index, reply) },
                     )
                 }
@@ -4239,6 +4352,7 @@ private fun NotificationItemDetail(
     notif: NotifItem,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    onReplyDraft: (unsent: Boolean) -> Unit,
     onAction: (actionIndex: Int, replyText: String?) -> Unit,
 ) {
     var replyingTo by remember { mutableStateOf<Int?>(null) }
@@ -4317,6 +4431,11 @@ private fun NotificationItemDetail(
             }
             replyingTo?.let { index ->
                 var reply by remember(index) { mutableStateOf("") }
+                val unsent = reply.isNotBlank()
+                DisposableEffect(unsent) {
+                    onReplyDraft(unsent)
+                    onDispose { onReplyDraft(false) }
+                }
                 Row(
                     modifier = Modifier.padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -5430,6 +5549,7 @@ private fun AppMenuSheet(
     onNewTag: () -> Unit,
     dockSideRight: Boolean?,
     onSetDockSide: (Boolean) -> Unit,
+    dockFullWith: List<String>?,
     onSetIcon: (IconStyle) -> Unit,
     onSetIconSource: (String?) -> Unit,
     onChoosePackIcon: () -> Unit,
@@ -5475,6 +5595,17 @@ private fun AppMenuSheet(
                     )
                 }
                 TagChip(text = "+", selected = false, onClick = onNewTag)
+            }
+
+            // More Dock-tagged apps than slots: say which two are showing.
+            dockFullWith?.let { shown ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "The dock holds two apps, now ${shown.joinToString(" and ")}. " +
+                        "To change which, hold the Dock tag in the app list and reorder.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
             }
 
             // Only for apps currently occupying a dock slot.
@@ -5610,23 +5741,32 @@ private fun AppMenuSheet(
 @Composable
 private fun PackIconPickerSheet(
     app: AppEntry,
-    packs: List<IconPackInfo>,
+    /** Installed packs; null while loading. */
+    packs: List<IconPackInfo>?,
     initialPack: String?,
     loadDrawables: suspend (String) -> List<String>,
     loadIcon: suspend (String, String) -> ImageBitmap?,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var packPackage by remember {
-        mutableStateOf(initialPack ?: packs.firstOrNull()?.packageName)
+    // [packs] loads after the sheet opens, so the default is worked out live:
+    // the pack picked here, else the global one if it's still installed, else
+    // the first installed.
+    var pickedPack by remember { mutableStateOf<String?>(null) }
+    val packPackage = pickedPack ?: packs?.let { installed ->
+        (installed.firstOrNull { it.packageName == initialPack } ?: installed.firstOrNull())
+            ?.packageName
     }
     var query by remember { mutableStateOf("") }
-    val names by produceState(initialValue = emptyList<String>(), packPackage) {
-        value = packPackage?.let { loadDrawables(it) } ?: emptyList()
+    // Null while loading, so the empty note only shows for an empty pack.
+    val names by produceState<List<String>?>(initialValue = null, packPackage) {
+        value = null
+        value = packPackage?.let { loadDrawables(it) }
     }
     val filtered = remember(names, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) names else names.filter { q in it }
+        val all = names.orEmpty()
+        if (q.isEmpty()) all else all.filter { q in it }
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -5642,7 +5782,7 @@ private fun PackIconPickerSheet(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.secondary,
             )
-            if (packs.size > 1) {
+            if (packs != null && packs.size > 1) {
                 Spacer(Modifier.height(10.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -5652,7 +5792,7 @@ private fun PackIconPickerSheet(
                         TagChip(
                             text = pack.label,
                             selected = pack.packageName == packPackage,
-                            onClick = { packPackage = pack.packageName },
+                            onClick = { pickedPack = pack.packageName },
                         )
                     }
                 }
@@ -5666,7 +5806,7 @@ private fun PackIconPickerSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            if (names.isEmpty()) {
+            if (names?.isEmpty() == true) {
                 Text(
                     text = "This pack lists no icons.",
                     style = MaterialTheme.typography.labelLarge,

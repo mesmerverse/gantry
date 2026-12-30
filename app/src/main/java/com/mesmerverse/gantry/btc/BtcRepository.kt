@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.mesmerverse.gantry.apps.dataStore
 import com.mesmerverse.gantry.net.httpGetJson
@@ -41,6 +42,14 @@ data class TickerSettings(
     /** Minutes between fetches; user-tunable from widget settings. */
     val refreshMinutes: Int = DEFAULT_REFRESH_MINUTES,
 ) {
+    /** Everything that decides which price is shown, and how it's written. */
+    internal val source: String
+        get() = if (custom) {
+            listOf("custom", customUrl, customPath, customLabel, customPrefix)
+        } else {
+            listOf("kraken", asset, currency)
+        }.joinToString("\n")
+
     companion object {
         const val DEFAULT_REFRESH_MINUTES = 15
     }
@@ -92,6 +101,8 @@ class BtcRepository(private val context: Context) {
     private val customPrefixKey = stringPreferencesKey("btc_custom_prefix")
     private val refreshKey = intPreferencesKey("btc_refresh_minutes")
     private val cacheTextKey = stringPreferencesKey("btc_cache_text")
+    private val cacheAtKey = longPreferencesKey("btc_cache_at")
+    private val cacheSourceKey = stringPreferencesKey("btc_cache_source")
 
     val enabled: Flow<Boolean> =
         context.dataStore.data.map { it[enabledKey] ?: false }.distinctUntilChanged()
@@ -118,22 +129,33 @@ class BtcRepository(private val context: Context) {
                     flowOf(BtcUi.Hidden)
                 } else {
                     flow {
-                        emit(cachedText()?.let { BtcUi.Current(it, stale = true) }
-                            ?: BtcUi.Unavailable)
-                        // Also debounces rapid asset edits (flatMapLatest cancels).
-                        delay(600)
+                        val period = s.refreshMinutes * 60_000L
+                        val cached = cachedPrice(s)
+                        val age = cached?.let { System.currentTimeMillis() - it.at }
+                        // Home resubscribes on every return; a price still
+                        // inside its refresh period is current, so wait out
+                        // the rest instead of refetching each visit.
+                        if (cached != null && age != null && age in 0 until period) {
+                            emit(BtcUi.Current(cached.text, stale = false))
+                            delay(period - age)
+                        } else {
+                            emit(cached?.let { BtcUi.Current(it.text, stale = true) }
+                                ?: BtcUi.Unavailable)
+                            // Debounces rapid asset edits (flatMapLatest cancels).
+                            delay(600)
+                        }
                         while (true) {
                             val fresh = runCatching { fetchPrice(s) }.getOrNull()
                             if (fresh != null) {
-                                saveCache(fresh)
+                                saveCache(fresh, s)
                                 emit(BtcUi.Current(fresh, stale = false))
                             } else {
-                                emit(cachedText()?.let { BtcUi.Current(it, stale = true) }
+                                emit(cachedPrice(s)?.let { BtcUi.Current(it.text, stale = true) }
                                     ?: BtcUi.Unavailable)
                             }
                             // Settings changes cancel this flow, so a new
-                            // period takes effect — with a fresh fetch — at once.
-                            delay(s.refreshMinutes * 60_000L)
+                            // period takes effect at once.
+                            delay(period)
                         }
                     }.flowOn(Dispatchers.IO)
                 }
@@ -233,9 +255,26 @@ class BtcRepository(private val context: Context) {
         else -> "$asset "
     }
 
-    private suspend fun cachedText(): String? = context.dataStore.data.first()[cacheTextKey]
+    private data class CachedPrice(val text: String, val at: Long)
 
-    private suspend fun saveCache(text: String) {
-        context.dataStore.edit { it[cacheTextKey] = text }
+    /**
+     * The last price, only if it was fetched for the same source: a fetch
+     * finishing as the pair changes must not pass off the old pair's price
+     * as current for a whole refresh period.
+     */
+    private suspend fun cachedPrice(settings: TickerSettings): CachedPrice? {
+        val prefs = context.dataStore.data.first()
+        // No source: saved before 1.25.8, so it also has no time and shows stale.
+        val source = prefs[cacheSourceKey]
+        if (source != null && source != settings.source) return null
+        return prefs[cacheTextKey]?.let { CachedPrice(it, at = prefs[cacheAtKey] ?: 0L) }
+    }
+
+    private suspend fun saveCache(text: String, settings: TickerSettings) {
+        context.dataStore.edit {
+            it[cacheTextKey] = text
+            it[cacheAtKey] = System.currentTimeMillis()
+            it[cacheSourceKey] = settings.source
+        }
     }
 }
