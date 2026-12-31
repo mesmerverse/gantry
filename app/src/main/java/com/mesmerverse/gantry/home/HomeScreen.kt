@@ -175,6 +175,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import com.mesmerverse.gantry.apps.AppEntry
+import androidx.compose.foundation.selection.selectable
+import com.mesmerverse.gantry.apps.notificationBadges
+import com.mesmerverse.gantry.apps.appForNotification
+import com.mesmerverse.gantry.apps.NotificationSource
+import com.mesmerverse.gantry.apps.NotificationLinkRepository
 import com.mesmerverse.gantry.apps.AppTag
 import com.mesmerverse.gantry.apps.IconPackInfo
 import com.mesmerverse.gantry.apps.IconPackRepository
@@ -270,10 +275,16 @@ fun HomeScreen(
             .contains(accessContext.packageName)
     }
     val notifications = if (notificationAccess) liveNotifications else emptyMap()
-    fun badgeCount(app: AppEntry): Int = notifications[app.notificationKey()]?.count ?: 0
-    // Resolves a notification's "userHash/package" key to its app, if listed.
+    val notificationLinks by viewModel.notificationLinks.collectAsStateWithLifecycle()
+    val badges = remember(notifications, allApps, notificationLinks) {
+        notificationBadges(notifications, allApps, notificationLinks)
+    }
+    fun badgeCount(app: AppEntry): Int = badges[app.key] ?: 0
+    // Resolves a notification map key to its app, if listed.
     fun notifApp(pkgKey: String): AppEntry? =
-        allApps.firstOrNull { "${it.user.hashCode()}/${it.componentName.packageName}" == pkgKey }
+        appForNotification(NotificationSource.parse(pkgKey), allApps, notificationLinks)
+    // Website whose "which app is this?" dialog is open.
+    var linkSourceKey by remember { mutableStateOf<String?>(null) }
     // Folder or notification list in the shared home panel; null = closed.
     var sheet by remember { mutableStateOf<HomeSheet?>(null) }
     // Notifications with an unsent reply typed in the open panel.
@@ -727,7 +738,7 @@ fun HomeScreen(
                                 colorIndex = hi.colorIndex,
                                 apps = orderedApps(allApps, hi.tag),
                                 privateSpace = privateSpace,
-                                notifications = notifications,
+                                badges = badges,
                                 onOpen = { sheet = HomeSheet.Folder(hi.tag.name) },
                                 onLongClick = { folderMenuFor = hi.tag.name },
                             )
@@ -757,7 +768,7 @@ fun HomeScreen(
             AppDrawer(
                 apps = allApps,
                 tags = tags,
-                notifications = notifications,
+                badges = badges,
                 onLaunch = { app ->
                     viewModel.launchApp(app)
                     drawerOpen = false
@@ -792,7 +803,7 @@ fun HomeScreen(
             rightKey = dockRightKey,
             airlockCopies = airlockCopies,
             privateSpace = privateSpace,
-            notifications = notifications,
+            badges = badges,
             drawerOpen = drawerOpen,
             leftHanded = leftHanded,
             onLaunch = { viewModel.launchApp(it) },
@@ -920,7 +931,7 @@ fun HomeScreen(
                             tag = tag,
                             apps = orderedApps(allApps, tag),
                             privateSpace = privateSpace,
-                            notifications = notifications,
+                            badges = badges,
                             onLaunch = {
                                 sheet = null
                                 viewModel.launchApp(it)
@@ -937,6 +948,9 @@ fun HomeScreen(
                     notifications = notifications,
                     firstPkg = shown.firstPkg,
                     appFor = ::notifApp,
+                    links = notificationLinks,
+                    webAppsFor = { webAppsFor(it, allApps) },
+                    onChooseApp = { linkSourceKey = it },
                     onOpen = { itemKey, pkgKey ->
                         sheet = null
                         viewModel.openNotification(itemKey, pkgKey)
@@ -951,6 +965,20 @@ fun HomeScreen(
                     },
                 )
             }
+        }
+
+        linkSourceKey?.let { key ->
+            NotificationLinkDialog(
+                source = NotificationSource.parse(key),
+                webApps = webAppsFor(NotificationSource.parse(key), allApps),
+                // Null until chosen; NO_APP selects "none of these".
+                selected = notificationLinks[key],
+                onSelect = {
+                    viewModel.linkNotifications(key, it)
+                    linkSourceKey = null
+                },
+                onDismiss = { linkSourceKey = null },
+            )
         }
 
         AnimatedVisibility(
@@ -3641,7 +3669,7 @@ private fun BoxScope.Dock(
     rightKey: String?,
     airlockCopies: Map<String, AppEntry>,
     privateSpace: PrivateSpace?,
-    notifications: Map<String, NotifInfo>,
+    badges: Map<String, Int>,
     drawerOpen: Boolean,
     leftHanded: Boolean,
     onLaunch: (AppEntry) -> Unit,
@@ -3700,7 +3728,7 @@ private fun BoxScope.Dock(
                     app = leftApp,
                     airlockCopy = leftApp?.let { airlockCopies[it.key] },
                     privateSpace = privateSpace,
-                    notifications = notifications,
+                    badges = badges,
                     onLaunch = onLaunch,
                     onLongClick = onLongClick,
                 )
@@ -3755,7 +3783,7 @@ private fun BoxScope.Dock(
                     app = rightApp,
                     airlockCopy = rightApp?.let { airlockCopies[it.key] },
                     privateSpace = privateSpace,
-                    notifications = notifications,
+                    badges = badges,
                     onLaunch = onLaunch,
                     onLongClick = onLongClick,
                 )
@@ -3808,7 +3836,7 @@ private fun DockSlot(
     app: AppEntry?,
     airlockCopy: AppEntry?,
     privateSpace: PrivateSpace?,
-    notifications: Map<String, NotifInfo>,
+    badges: Map<String, Int>,
     onLaunch: (AppEntry) -> Unit,
     onLongClick: (AppEntry) -> Unit,
 ) {
@@ -3821,7 +3849,7 @@ private fun DockSlot(
         DockIcon(
             app = target,
             isPrivate = target.user == privateSpace?.profile,
-            notificationCount = notifications[target.notificationKey()]?.count ?: 0,
+            notificationCount = badges[target.key] ?: 0,
             onClick = { onLaunch(target) },
             onLongClick = { onLongClick(app) },
         )
@@ -3950,7 +3978,10 @@ private fun NotificationStrip(
                         if (app != null) {
                             AppIcon(app = app, size = 30.dp)
                         } else {
-                            SenderIcon(rememberSender(pkgKey.substringAfter('/')), size = 30.dp)
+                            SenderIcon(
+                                rememberSender(NotificationSource.parse(pkgKey).packageName),
+                                size = 30.dp,
+                            )
                         }
                         if (info.count > 1) {
                             Text(
@@ -4000,6 +4031,9 @@ private fun NotificationList(
     notifications: Map<String, NotifInfo>,
     firstPkg: String?,
     appFor: (String) -> AppEntry?,
+    links: Map<String, String>,
+    webAppsFor: (NotificationSource) -> List<AppEntry>,
+    onChooseApp: (pkgKey: String) -> Unit,
     onOpen: (itemKey: String, pkgKey: String) -> Unit,
     onDismiss: (List<String>) -> Unit,
     onDismissApp: (String) -> Unit,
@@ -4015,10 +4049,19 @@ private fun NotificationList(
         // Keyed so a dismissed row's swipe/expand state can't be inherited
         // by the row that slides into its slot.
         key(pkgKey) {
+            val source = NotificationSource.parse(pkgKey)
+            val app = appFor(pkgKey)
+            val linkable = source.origin != null && webAppsFor(source).isNotEmpty()
+            // Unanswered, or the web app it was linked to has been removed.
+            val unlinked = links[pkgKey] != NotificationLinkRepository.NO_APP &&
+                app?.shortcutId == null
             NotificationAppRow(
-                app = appFor(pkgKey),
-                packageName = pkgKey.substringAfter('/'),
+                app = app,
+                packageName = source.packageName,
+                siteName = source.siteName.takeIf { app?.shortcutId == null },
                 info = info,
+                onChooseApp = if (linkable) ({ onChooseApp(pkgKey) }) else null,
+                offerChoice = unlinked,
                 onOpen = { itemKey -> onOpen(itemKey, pkgKey) },
                 onDismiss = onDismiss,
                 onDismissApp = { onDismissApp(pkgKey) },
@@ -4188,6 +4231,69 @@ private fun <T : Any> BoxScope.HomePanel(
     }
 }
 
+/** Pinned shortcuts of the browser a website's notifications came through. */
+private fun webAppsFor(source: NotificationSource, apps: List<AppEntry>): List<AppEntry> =
+    if (source.origin == null) emptyList()
+    else apps.filter { it.shortcutId != null && source.matches(it) }
+
+/**
+ * Asks which pinned web app a website's notifications belong to. Android won't
+ * tell a launcher where a pinned web app points, so Gantry can't work it out.
+ */
+@Composable
+private fun NotificationLinkDialog(
+    source: NotificationSource,
+    webApps: List<AppEntry>,
+    selected: String?,
+    onSelect: (appKey: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    @Composable
+    fun choice(chosen: Boolean, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    else Color.Transparent,
+                )
+                .selectable(selected = chosen, role = Role.RadioButton, onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            content = content,
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Which app is this?") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Notifications from ${source.siteName} will show under the app you " +
+                        "choose. Long-press them to change it.",
+                )
+                Spacer(Modifier.height(12.dp))
+                webApps.forEach { app ->
+                    choice(chosen = selected == app.key, onClick = { onSelect(app.key) }) {
+                        AppIcon(app = app, size = 34.dp)
+                        Text(app.label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                choice(
+                    chosen = selected == NotificationLinkRepository.NO_APP,
+                    onClick = { onSelect(null) },
+                ) {
+                    Text("None of these", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 /** Name and icon of a notification sender that isn't in the app list. */
 private class NotificationSender(val label: String, val icon: ImageBitmap?)
 
@@ -4244,11 +4350,18 @@ private fun SenderIcon(sender: NotificationSender?, size: Dp) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NotificationAppRow(
     app: AppEntry?,
     packageName: String,
+    /** Names the row for a website that isn't linked to a web app. */
+    siteName: String?,
     info: NotifInfo,
+    /** Set for a website that could belong to a pinned web app; long-press opens it. */
+    onChooseApp: (() -> Unit)?,
+    /** Show the choice as a button too, until it has been made. */
+    offerChoice: Boolean,
     onOpen: (String) -> Unit,
     onDismiss: (List<String>) -> Unit,
     onDismissApp: () -> Unit,
@@ -4260,7 +4373,7 @@ private fun NotificationAppRow(
     // now exists to tuck a noisy app away, not to reveal the content.
     var expanded by remember { mutableStateOf(true) }
     val sender = if (app == null) rememberSender(packageName) else null
-    val name = app?.label ?: sender?.label ?: packageName
+    val name = siteName ?: app?.label ?: sender?.label ?: packageName
     val expandable = info.count > 1 ||
         info.items.any { it.actions.isNotEmpty() || it.copies > 1 }
     Column(modifier = modifier.padding(vertical = 6.dp, horizontal = 12.dp)) {
@@ -4269,7 +4382,10 @@ private fun NotificationAppRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable {
+                    .combinedClickable(
+                        onLongClickLabel = onChooseApp?.let { "Choose app" },
+                        onLongClick = onChooseApp,
+                    ) {
                         val first = info.items.firstOrNull()
                         if (first != null) onOpen(first.key)
                     }
@@ -4315,6 +4431,18 @@ private fun NotificationAppRow(
                             )
                         }
                     }
+                }
+                if (offerChoice && onChooseApp != null) {
+                    Text(
+                        text = "Which app?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ExposedAmber,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onChooseApp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
                 }
                 if (expandable) {
                     Icon(
@@ -4648,12 +4776,12 @@ private fun FolderRow(
     colorIndex: Int,
     apps: List<AppEntry>,
     privateSpace: PrivateSpace?,
-    notifications: Map<String, NotifInfo>,
+    badges: Map<String, Int>,
     onOpen: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     // Aggregate: total notifications across the apps this folder holds.
-    val folderCount = apps.sumOf { notifications[it.notificationKey()]?.count ?: 0 }
+    val folderCount = apps.sumOf { badges[it.key] ?: 0 }
     Row(
         // Wrap content, not the row: blank home-screen space next to a
         // folder must not open it (same as AppRow's home behavior).
@@ -4690,7 +4818,7 @@ private fun FolderPanelContent(
     tag: AppTag,
     apps: List<AppEntry>,
     privateSpace: PrivateSpace?,
-    notifications: Map<String, NotifInfo>,
+    badges: Map<String, Int>,
     onLaunch: (AppEntry) -> Unit,
     onAppMenu: (AppEntry) -> Unit,
 ) {
@@ -4706,7 +4834,7 @@ private fun FolderPanelContent(
             // Vertical list: icon + label per row, with badges.
             apps.forEach { app ->
                 val isPrivate = app.user == privateSpace?.profile
-                val count = notifications[app.notificationKey()]?.count ?: 0
+                val count = badges[app.key] ?: 0
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4869,7 +4997,7 @@ private fun AppIconImage(app: AppEntry, size: Dp, modifier: Modifier = Modifier)
 private fun AppDrawer(
     apps: List<AppEntry>,
     tags: List<AppTag>,
-    notifications: Map<String, NotifInfo>,
+    badges: Map<String, Int>,
     onLaunch: (AppEntry) -> Unit,
     onAppMenu: (AppEntry) -> Unit,
     onAddTag: () -> Unit,
@@ -5095,7 +5223,7 @@ private fun AppDrawer(
                             onClick = { onLaunch(app) },
                             onLongClick = { onAppMenu(app) },
                             isPrivate = app.user == privateSpace?.profile,
-                            hasNotification = app.notificationKey() in notifications,
+                            hasNotification = app.key in badges,
                         )
                     }
                     if (visibleApps.isEmpty() && query.isNotBlank()) {
@@ -6114,10 +6242,6 @@ private fun NotificationDot(modifier: Modifier = Modifier) {
             .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
     )
 }
-
-/** Per-profile notification key matching MediaNotificationListener's map. */
-private fun AppEntry.notificationKey(): String =
-    "${user.hashCode()}/${componentName.packageName}"
 
 /** First letter used for the drawer's alphabet index ('#' for non-letters). */
 private val AppEntry.indexLetter: Char

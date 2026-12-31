@@ -22,6 +22,9 @@ import com.mesmerverse.gantry.tailnet.TailnetStatus
 import com.mesmerverse.gantry.apps.AppEntry
 import com.mesmerverse.gantry.apps.AppRepository
 import com.mesmerverse.gantry.apps.AppStyleRepository
+import com.mesmerverse.gantry.apps.NotificationLinkRepository
+import com.mesmerverse.gantry.apps.NotificationSource
+import com.mesmerverse.gantry.apps.appForNotification
 import com.mesmerverse.gantry.apps.AppTag
 import com.mesmerverse.gantry.apps.IconPackInfo
 import com.mesmerverse.gantry.apps.IconPackRepository
@@ -90,6 +93,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val weatherRepository = WeatherRepository(application)
     private val btcRepository = BtcRepository(application)
     private val appStyleRepository = AppStyleRepository(application)
+    private val notificationLinkRepository = NotificationLinkRepository(application)
     private val iconPackRepository = IconPackRepository(application)
     private val privateSpaceRepository = PrivateSpaceRepository(application)
     private val settingsRepository = SettingsRepository(application)
@@ -478,8 +482,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun mediaRewind() = mediaRepository.rewind()
     fun mediaFastForward() = mediaRepository.fastForward()
 
-    /** "userHash/package" -> what that app has waiting (count + preview + items). */
+    /** NotificationSource key -> what that app has waiting (count + preview + items). */
     val notifications: StateFlow<Map<String, NotifInfo>> = MediaNotificationListener.notifications
+
+    /** Website -> the pinned web app its notifications belong to, as chosen by the user. */
+    val notificationLinks: StateFlow<Map<String, String>> = notificationLinkRepository.links
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** Null [appKey]: it's just a website, not one of the pinned web apps. */
+    fun linkNotifications(sourceKey: String, appKey: String?) {
+        viewModelScope.launch {
+            notificationLinkRepository
+                .setLink(sourceKey, appKey ?: NotificationLinkRepository.NO_APP)
+        }
+    }
 
     fun dismissNotification(key: String) {
         MediaNotificationListener.instance?.dismiss(key)
@@ -526,10 +542,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun launchAppForPkgKey(pkgKey: String) {
-        styledApps.value.firstOrNull {
-            it.shortcutId == null &&
-                "${it.user.hashCode()}/${it.componentName.packageName}" == pkgKey
-        }?.let { launchApp(it) }
+        appForNotification(
+            NotificationSource.parse(pkgKey), styledApps.value, notificationLinks.value,
+        )?.let { launchApp(it) }
     }
 
     /** Private space handle + lock state; null unless Gantry is default launcher. */

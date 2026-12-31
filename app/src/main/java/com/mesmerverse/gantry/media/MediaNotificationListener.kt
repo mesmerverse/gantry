@@ -29,6 +29,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.mesmerverse.gantry.apps.NotificationSource
 import com.mesmerverse.gantry.tailnet.TailnetMonitor
 import com.mesmerverse.gantry.settings.ReadAloudScope
 import com.mesmerverse.gantry.settings.SettingsRepository
@@ -673,10 +674,15 @@ class MediaNotificationListener : NotificationListenerService() {
             activeNotifications
                 .filter { it.isClearable }
                 .groupBy { "${it.user.hashCode()}/${it.packageName}" }
+                // Prefer real children; fall back to a lone group summary.
+                .values.flatMap { group -> group.filterNot { isSummary(it) }.ifEmpty { group } }
+                // Then split a browser's by website: its web apps share its package.
+                .groupBy {
+                    NotificationSource
+                        .of(it.user, it.packageName, it.notification.channelId, it.tag).key
+                }
                 .mapValues { (_, group) ->
-                    // Prefer real children; fall back to a lone group summary.
-                    val children = group.filterNot { isSummary(it) }
-                    val source = children.ifEmpty { group }.sortedByDescending { it.postTime }
+                    val source = group.sortedByDescending { it.postTime }
                     // Collapse identical messages (an app repeating the same
                     // alert) into one row; keep a copy count and every key so
                     // dismissing clears them all.
@@ -705,7 +711,7 @@ class MediaNotificationListener : NotificationListenerService() {
     }
 
     companion object {
-        /** "userHash/package" -> what that app has waiting. */
+        /** [NotificationSource.key] -> what that app (or website) has waiting. */
         val notifications = MutableStateFlow<Map<String, NotifInfo>>(emptyMap())
 
         /** Live service instance for dismiss/launch actions; null when unbound. */
