@@ -1,0 +1,2 @@
+- Web app notifications no longer show under the wrong web app. Each website gets its own row; tap "Which app?" once to say which web app it belongs to.
+- Only the web app a notification belongs to gets a dot, not every one from the same browser.
