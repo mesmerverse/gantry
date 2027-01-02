@@ -26,8 +26,8 @@ android {
         applicationId = "com.mesmerverse.gantry"
         minSdk = 34
         targetSdk = 36
-        versionCode = 68
-        versionName = "1.25.9"
+        versionCode = 69
+        versionName = "1.25.10"
     }
 
     if (!signingProperties.isEmpty) {
